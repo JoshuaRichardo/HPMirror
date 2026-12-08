@@ -1,0 +1,8 @@
+*.exe
+*.apk
+*.zip
+*.jks
+*.keystore
+android/build/
+platform-tools/
+*.idsig
