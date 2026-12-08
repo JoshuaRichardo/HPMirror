@@ -3,7 +3,9 @@ package id.hpmirror;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.text.InputType;
@@ -11,7 +13,8 @@ import android.view.View;
 import android.widget.*;
 
 public class MainActivity extends Activity {
-    private static final int REQUEST_CAPTURE = 1;
+    private static final int REQUEST_CAPTURE = 1, REQUEST_AUDIO = 2;
+    private CheckBox sound, mute;
     private RadioButton wifi, usb;
     private EditText ip, code;
     private Button button;
@@ -61,6 +64,17 @@ public class MainActivity extends Activity {
         });
         group.check(prefs.getBoolean("usb", false) ? 2 : 1);
 
+        sound = new CheckBox(this);
+        sound.setText("Kirim suara (Android 10 ke atas)");
+        sound.setEnabled(Build.VERSION.SDK_INT >= 29);
+        sound.setChecked(Build.VERSION.SDK_INT >= 29 && prefs.getBoolean("audio", true));
+        box.addView(sound);
+        mute = new CheckBox(this);
+        mute.setText("Senyapkan speaker HP (suara di komputer saja)");
+        mute.setEnabled(Build.VERSION.SDK_INT >= 29);
+        mute.setChecked(Build.VERSION.SDK_INT >= 29 && prefs.getBoolean("mute", true));
+        box.addView(mute);
+
         button = new Button(this);
         button.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -95,7 +109,26 @@ public class MainActivity extends Activity {
         }
         getPreferences(MODE_PRIVATE).edit()
                 .putString("ip", ip.getText().toString().trim())
-                .putBoolean("usb", usb.isChecked()).apply();
+                .putBoolean("usb", usb.isChecked())
+                .putBoolean("audio", sound.isChecked())
+                .putBoolean("mute", mute.isChecked()).apply();
+        if (sound.isChecked() && Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
+            return;
+        }
+        askCapture();
+    }
+
+    /** Ditolak pun tetap lanjut, hanya tanpa suara. */
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request != REQUEST_AUDIO) return;
+        if (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED) sound.setChecked(false);
+        askCapture();
+    }
+
+    private void askCapture() {
         MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         startActivityForResult(m.createScreenCaptureIntent(), REQUEST_CAPTURE);
     }
@@ -112,6 +145,8 @@ public class MainActivity extends Activity {
                 .putExtra("host", viaUsb ? "127.0.0.1" : ip.getText().toString().trim())
                 .putExtra("code", viaUsb ? "000000" : code.getText().toString())
                 .putExtra("result", result)
+                .putExtra("audio", sound.isChecked())
+                .putExtra("mute", mute.isChecked())
                 .putExtra("data", data));
     }
 

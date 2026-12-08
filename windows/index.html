@@ -1,28 +1,150 @@
 <!doctype html>
 <html lang="id"><head><meta charset="utf-8"><title>HP Mirror</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
 <style>
 html,body{margin:0;height:100%;background:#111;color:#eee;font:15px system-ui,sans-serif;overflow:hidden}
 #wait{position:absolute;inset:0;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:16px}
 #code{font-size:48px;letter-spacing:8px;font-weight:700}
-canvas{display:none;width:100%;height:100%;object-fit:contain}
+#phone{display:none;position:absolute;inset:0;background:#000}
+#main{position:absolute;inset:0 52px 0 0;display:flex;flex-direction:column}
+canvas{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:none;outline:none}
+#nav{height:52px;display:flex;justify-content:center}
+#nav button{flex:1;max-width:130px}
+#side{position:absolute;top:0;right:0;bottom:0;width:52px;display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px;background:#1c1c1c;overflow:auto}
+#phone button{background:none;color:#ddd;border:0;border-radius:8px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+#phone button:hover{background:#333}
+#phone button:active{background:#555}
+#side button{width:44px;min-height:40px;font:12px system-ui,sans-serif}
+#phone svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+#vol{writing-mode:vertical-lr;direction:rtl;height:140px;min-height:140px}
+#pct{font-size:12px}
 .dim{color:#999;max-width:420px}
 </style></head><body>
 <div id="wait">
+  <img src="/logo.svg" alt="" width="96" height="96">
   <h2>Menunggu HP...</h2>
   <div class="dim">Wi-Fi: isi salah satu alamat IP ini di HP</div><div id="ips"></div>
   <div class="dim">dan kode</div><div id="code">------</div>
   <div class="dim">USB (adb): pilih USB di HP, tanpa kode. Status: <span id="usb">...</span></div>
   <div class="dim" id="msg"></div>
 </div>
-<canvas id="screen" title="Klik dua kali untuk layar penuh"></canvas>
+<div id="phone">
+  <div id="main">
+    <canvas id="screen" tabindex="0"></canvas>
+    <div id="nav">
+      <button data-key="back" title="Kembali" aria-label="Kembali"><svg viewBox="0 0 24 24"><path d="M17 4 5 12l12 8z"/></svg></button>
+      <button data-key="home" title="Beranda" aria-label="Beranda"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></button>
+      <button data-key="recents" title="Aplikasi terakhir" aria-label="Aplikasi terakhir"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
+    </div>
+  </div>
+  <div id="side">
+    <button data-key="power" title="Daya (layar HP)" aria-label="Daya"><svg viewBox="0 0 24 24"><path d="M12 3v9M7 6a8 8 0 1 0 10 0"/></svg></button>
+    <button id="sound" title="Matikan atau hidupkan suara" aria-label="Suara"></button>
+    <input id="vol" type="range" min="0" max="100" value="100" title="Volume" aria-label="Volume">
+    <output id="pct"></output>
+    <button id="full" title="Layar penuh" aria-label="Layar penuh"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    <span class="dim" id="ctl"></span>
+  </div>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 const canvas = $('screen'), ctx = canvas.getContext('2d');
 let decoder = null, config = null, needKey = true, ts = 0;
 window.frames_drawn = 0;
-canvas.ondblclick = () => document.fullscreenElement ? document.exitFullscreen() : canvas.requestFullscreen();
+let phone = null;
 
-function show(video) { canvas.style.display = video ? 'block' : 'none'; $('wait').style.display = video ? 'none' : 'flex'; }
+// ---- suara: PCM 16-bit stereo 48 kHz, volume komputer terpisah dari volume HP ----
+let audio = null, gain = null, playAt = 0, soundOn = true;
+window.audio_played = 0;
+function label() {
+  const level = soundOn ? Number($('vol').value) : 0;
+  $('sound').textContent = level ? '\u{1F50A}' : '\u{1F507}';
+  $('pct').textContent = level + '%';
+}
+function ensureAudio() {                 // hidup sejak awal; browser bisa menunggu satu klik dulu
+  if (!audio) {
+    audio = new AudioContext({sampleRate: 48000});
+    gain = audio.createGain(); gain.gain.value = $('vol').value / 100; gain.connect(audio.destination);
+  }
+  if (audio.state === 'suspended') audio.resume();
+}
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, ensureAudio, true);
+$('sound').onclick = () => { soundOn = !soundOn; playAt = 0; label(); };
+$('vol').oninput = () => { soundOn = true; if (gain) gain.gain.value = $('vol').value / 100; label(); };
+$('vol').onchange = () => $('vol').blur();
+label();
+function play(data) {
+  if (!soundOn) return;
+  ensureAudio();
+  if (audio.state !== 'running') return;
+  const pcm = new DataView(data.buffer, data.byteOffset, data.byteLength), n = data.byteLength >> 2;
+  if (!n) return;
+  if (playAt > audio.currentTime + 0.25) return;            // jangan biarkan jeda menumpuk
+  if (playAt < audio.currentTime) playAt = audio.currentTime + 0.05;
+  const buf = audio.createBuffer(2, n, 48000);
+  for (let c = 0; c < 2; c++) { const out = buf.getChannelData(c); for (let i = 0; i < n; i++) out[i] = pcm.getInt16(i * 4 + c * 2, true) / 32768; }
+  const src = audio.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(playAt);
+  playAt += buf.duration; window.audio_played++;
+}
+
+// ---- kontrol: mouse dan keyboard ----
+function send(ev) {
+  fetch('/input', {method: 'POST', headers: {'X-HPMirror': '1'}, body: JSON.stringify(ev)}).catch(() => {});
+}
+// Posisi mouse -> koordinat layar HP. Memperhitungkan tepi hitam di jendela dan di video.
+function point(e, clamp) {
+  if (!phone || !canvas.width) return null;
+  const r = canvas.getBoundingClientRect();
+  const s = Math.min(r.width / canvas.width, r.height / canvas.height);
+  const vx = (e.clientX - r.left - (r.width - canvas.width * s) / 2) / s;
+  const vy = (e.clientY - r.top - (r.height - canvas.height * s) / 2) / s;
+  const k = Math.min(canvas.width / phone.w, canvas.height / phone.h);
+  let x = (vx - (canvas.width - phone.w * k) / 2) / k, y = (vy - (canvas.height - phone.h * k) / 2) / k;
+  if (!clamp && (x < 0 || y < 0 || x >= phone.w || y >= phone.h)) return null;
+  return {x: Math.round(Math.max(0, Math.min(phone.w - 1, x))), y: Math.round(Math.max(0, Math.min(phone.h - 1, y)))};
+}
+let down = null;
+canvas.onpointerdown = e => {
+  canvas.focus();
+  if (e.button === 2) { send({type: 'key', key: 'back'}); return; }
+  if (e.button !== 0) return;
+  const p = point(e);
+  if (p) { down = {...p, t: performance.now(), cx: e.clientX, cy: e.clientY}; canvas.setPointerCapture(e.pointerId); }
+};
+canvas.onpointerup = e => {
+  if (!down || e.button !== 0) return;
+  const p = point(e, true), ms = Math.round(performance.now() - down.t), moved = Math.hypot(e.clientX - down.cx, e.clientY - down.cy);
+  if (p && moved < 6 && ms < 450) send({type: 'tap', x: down.x, y: down.y});
+  else if (p) send({type: 'swipe', x: down.x, y: down.y, x2: p.x, y2: p.y, ms: Math.max(50, Math.min(5000, ms))});
+  down = null;
+};
+canvas.onpointercancel = () => { down = null; };
+canvas.oncontextmenu = e => e.preventDefault();
+let lastWheel = 0;
+canvas.onwheel = e => {
+  e.preventDefault();
+  const p = point(e), now = performance.now();
+  if (!p || now - lastWheel < 250 || !e.deltaY) return;
+  lastWheel = now;
+  const y2 = Math.round(Math.max(0, Math.min(phone.h - 1, p.y - Math.sign(e.deltaY) * phone.h * 0.25)));
+  send({type: 'swipe', x: p.x, y: p.y, x2: p.x, y2, ms: 150});
+};
+const keys = {Enter: 'enter', Backspace: 'backspace', Delete: 'delete', Tab: 'tab', Escape: 'back', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right'};
+let typed = '', timer = 0;
+function flush() { clearTimeout(timer); timer = 0; if (typed) send({type: 'text', text: typed}); typed = ''; }
+document.addEventListener('keydown', e => {
+  if ($('phone').style.display !== 'block' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (keys[e.key]) { e.preventDefault(); flush(); send({type: 'key', key: keys[e.key]}); }
+  else if (/^[ -~]$/.test(e.key)) {             // huruf digabung agar tidak lambat
+    e.preventDefault(); typed += e.key;
+    if (typed.length >= 100) flush(); else if (!timer) timer = setTimeout(flush, 120);
+  }
+});
+for (const b of document.querySelectorAll('[data-key]')) b.onclick = () => { send({type: 'key', key: b.dataset.key}); b.blur(); };
+$('full').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); $('full').blur(); };
+$('sound').addEventListener('click', () => $('sound').blur());
+
+function show(video) { $('phone').style.display = video ? 'block' : 'none'; $('wait').style.display = video ? 'none' : 'flex'; }
 function reset() {
   if (decoder && decoder.state !== 'closed') decoder.close();
   decoder = null; needKey = true;
@@ -43,7 +165,9 @@ function setup() {
   decoder = d;
 }
 function handle(type, data) {
-  if (type === 0) { reset(); config = null; show(false); return; }
+  if (type === 0) { reset(); config = null; phone = null; show(false); return; }
+  if (type === 4) { const v = new DataView(data.buffer, data.byteOffset, 8); phone = {w: v.getUint32(0), h: v.getUint32(4)}; return; }
+  if (type === 5) { play(data); return; }
   if (type === 1) { config = data.slice(); setup(); return; }
   if (!config) return;
   if (!decoder || decoder.state === 'closed') setup();
@@ -79,11 +203,14 @@ async function info() {
   try {
     const i = await (await fetch('/info')).json();
     $('code').textContent = i.code; $('usb').textContent = i.usb || '...';
+    const on = i.usb === 'siap';
+    $('ctl').textContent = on ? '' : '\u26A0'; $('ctl').title = on ? '' : 'Kontrol butuh USB debugging';
     $('ips').replaceChildren(...i.ips.map(t => Object.assign(document.createElement('div'), {textContent: t})));
     if (!i.connected) show(false);
   } catch (e) { $('msg').textContent = 'Aplikasi HP Mirror sudah ditutup.'; show(false); }
   setTimeout(info, 2000);
 }
+show(false);
 if (!window.VideoDecoder) $('msg').textContent = 'Browser ini tidak mendukung pemutaran. Buka dengan Edge atau Chrome terbaru.';
 else stream();
 info();

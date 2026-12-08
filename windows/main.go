@@ -43,7 +43,7 @@ func keepUSB(h *Hub) {
 	for ; ; time.Sleep(3 * time.Second) {
 		status := "adb.exe tidak ditemukan (lihat BACA-SAYA)"
 		if adb := findAdb(); adb != "" {
-			out, err := exec.Command(adb, "reverse", "tcp:"+phonePort, "tcp:"+phonePort).CombinedOutput()
+			out, err := exec.Command(adb, "-d", "reverse", "tcp:"+phonePort, "tcp:"+phonePort).CombinedOutput()
 			status = "siap"
 			if err != nil {
 				status = strings.TrimSpace(string(out))
@@ -93,6 +93,7 @@ func main() {
 		}
 	}()
 	go keepUSB(h)
+	go runCommands(h)
 
 	url := "http://127.0.0.1:47801/"
 	fmt.Println("HP Mirror berjalan. Tampilan:", url)

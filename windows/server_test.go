@@ -77,3 +77,23 @@ func TestForeignHostBlocked(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestAudioDoesNotWaitForKeyframeAndScreenIsCached(t *testing.T) {
+	h := NewHub("123456")
+	c, _ := dial(t, h, "123456", false)
+	c.Write(packet(typeScreen, []byte("size")))
+	c.Write(packet(typeDelta, []byte("sync")))
+	v := h.Subscribe()
+	defer h.Unsubscribe(v)
+	c.Write(packet(typeAudio, []byte("pcm")))
+	for _, want := range [][]byte{packet(typeScreen, []byte("size")), packet(typeAudio, []byte("pcm"))} {
+		select {
+		case got := <-v.ch:
+			if !bytes.Equal(got, want) {
+				t.Fatalf("got %q want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout")
+		}
+	}
+}

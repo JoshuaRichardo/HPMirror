@@ -20,11 +20,16 @@ const (
 	typeConfig = 1
 	typeKey    = 2
 	typeDelta  = 3
+	typeScreen = 4 // ukuran layar HP: 2 x uint32
+	typeAudio  = 5 // PCM 16-bit stereo 48 kHz
 	maxPacket  = 8 << 20
 )
 
 //go:embed index.html
 var indexHTML []byte
+
+//go:embed logo.svg
+var logoSVG []byte
 
 type viewer struct {
 	ch      chan []byte
@@ -41,9 +46,13 @@ type Hub struct {
 	config    []byte
 	viewers   map[*viewer]bool
 	usbStatus string
+	screen    []byte
+	commands  chan string
 }
 
-func NewHub(code string) *Hub { return &Hub{code: code, viewers: map[*viewer]bool{}} }
+func NewHub(code string) *Hub {
+	return &Hub{code: code, viewers: map[*viewer]bool{}, commands: make(chan string, 32)}
+}
 
 func newCode() string {
 	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
@@ -73,7 +82,10 @@ func (v *viewer) send(b []byte) {
 func (h *Hub) Subscribe() *viewer {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	v := &viewer{ch: make(chan []byte, 60), needKey: true}
+	v := &viewer{ch: make(chan []byte, 240), needKey: true}
+	if h.screen != nil {
+		v.send(h.screen)
+	}
 	if h.config != nil {
 		v.send(h.config)
 	}
@@ -96,8 +108,18 @@ func (h *Hub) publish(from net.Conn, t byte, b []byte) {
 	if t == typeConfig {
 		h.config = b
 	}
+	if t == typeScreen {
+		h.screen = b
+	}
 	for v := range h.viewers {
 		switch {
+		case t == typeScreen:
+			v.send(b)
+		case t == typeAudio:
+			select { // suara yang tertinggal dibuang, video tidak ikut terganggu
+			case v.ch <- b:
+			default:
+			}
 		case t == typeConfig:
 			v.needKey = true
 			v.send(b)
@@ -146,7 +168,7 @@ func (h *Hub) HandlePhone(c net.Conn, usb bool) {
 	if h.phone != nil {
 		h.phone.Close()
 	}
-	h.phone, h.config = c, nil
+	h.phone, h.config, h.screen = c, nil, nil
 	for v := range h.viewers {
 		v.needKey = true
 		v.send(packet(typeReset, nil))
@@ -156,7 +178,7 @@ func (h *Hub) HandlePhone(c net.Conn, usb bool) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.phone == c {
-			h.phone, h.config = nil, nil
+			h.phone, h.config, h.screen = nil, nil, nil
 			for v := range h.viewers {
 				v.send(packet(typeReset, nil))
 			}
@@ -169,7 +191,7 @@ func (h *Hub) HandlePhone(c net.Conn, usb bool) {
 			return
 		}
 		n := binary.BigEndian.Uint32(head[1:])
-		if n > maxPacket || head[0] < typeConfig || head[0] > typeDelta {
+		if n > maxPacket || head[0] < typeConfig || head[0] > typeAudio {
 			return
 		}
 		p := make([]byte, n)
@@ -210,6 +232,11 @@ func webHandler(h *Hub) http.Handler {
 		h.mu.Unlock()
 		info["ips"] = lanIPs()
 		json.NewEncoder(w).Encode(info)
+	})
+	mux.HandleFunc("/input", h.handleInput)
+	mux.HandleFunc("/logo.svg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Write(logoSVG)
 	})
 	mux.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
 		f, ok := w.(http.Flusher)

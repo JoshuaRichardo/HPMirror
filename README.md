@@ -1,6 +1,6 @@
 # HP Mirror
 
-Menampilkan layar HP Android di komputer Windows lewat Wi-Fi atau USB.
+Menampilkan layar HP Android di komputer Windows lewat Wi-Fi atau USB, dengan suara dan kontrol dari PC.
 
 - `android/` : aplikasi HP (Java, MediaProjection + H.264), Android 5.0 ke atas
 - `windows/` : aplikasi komputer (Go, tampilan di Edge/Chrome)
@@ -46,8 +46,22 @@ SAMBUNG LEWAT USB - cara B: USB debugging
    Matikan USB debugging lagi jika sudah tidak dipakai.
 
 LAIN-LAIN
-- Klik dua kali pada gambar untuk layar penuh.
-- Belum ada: suara, kendali HP dari PC.
+- Tombol layar penuh ada di sisi kanan.
+
+SUARA (Android 10 ke atas)
+- Di HP biarkan "Kirim suara" tercentang dan izinkan akses rekam audio.
+- Di PC suara otomatis hidup (klik sekali di jendela bila belum terdengar). Volume diatur
+  dengan satu penggeser di sisi kanan (ada angka persennya); ikon speaker untuk mematikan suara.
+- Yang dikirim suara media dan game. Sebagian aplikasi melarang suaranya direkam.
+- "Senyapkan speaker HP" membuat volume media HP 0 selama mirroring, lalu dikembalikan.
+  Pada sebagian HP, suara di PC ikut hilang saat volume HP 0: matikan pilihan itu.
+
+KONTROL DARI PC (butuh USB debugging dan folder platform-tools, juga saat video lewat Wi-Fi)
+- Klik = ketuk, tahan = tekan lama, seret = geser, roda mouse = gulir.
+- Klik kanan atau Esc = Kembali. Keyboard mengetik ke kolom yang aktif di HP (huruf ASCII saja).
+- Tombol Kembali, Beranda, dan Aplikasi ada di bawah layar seperti di Android.
+  Daya, volume, dan layar penuh ada di sisi kanan.
+- Gerakan baru dikirim setelah tombol mouse dilepas, jadi tidak cocok untuk main game.
 - Video lewat Wi-Fi tidak dienkripsi. Pakai di jaringan yang Anda percaya.
 - Aplikasi yang melarang rekam layar (misalnya perbankan) akan tampil hitam.
 ```
