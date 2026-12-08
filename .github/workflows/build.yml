@@ -1,0 +1,37 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: windows/go.mod
+          cache: false
+      - name: Tes dan build aplikasi Windows
+        working-directory: windows
+        run: |
+          go vet ./...
+          go test ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w" -o ../HPMirror.exe .
+      - name: Pasang alat build Android
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y android-sdk-platform-23 aapt dalvik-exchange apksigner zipalign
+      - name: Build APK
+        run: sh android/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: HPMirror
+          path: |
+            HPMirror.exe
+            HPMirror.apk
