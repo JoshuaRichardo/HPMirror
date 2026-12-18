@@ -96,7 +96,7 @@ func main() {
 	go runCommands(h)
 
 	url := "http://127.0.0.1:47801/"
-	fmt.Println("HP Mirror berjalan. Tampilan:", url)
+	fmt.Println("Mirror berjalan. Tampilan:", url)
 	fmt.Println("Biarkan jendela ini terbuka. Tutup untuk berhenti.")
 	if !*noOpen {
 		openWindow(url)

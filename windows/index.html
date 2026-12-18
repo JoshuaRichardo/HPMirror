@@ -1,10 +1,21 @@
 <!doctype html>
-<html lang="id"><head><meta charset="utf-8"><title>HP Mirror</title>
+<html lang="id"><head><meta charset="utf-8"><title>Mirror</title>
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
 <style>
 html,body{margin:0;height:100%;background:#111;color:#eee;font:15px system-ui,sans-serif;overflow:hidden}
-#wait{position:absolute;inset:0;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:16px}
-#code{font-size:48px;letter-spacing:8px;font-weight:700}
+#wait{position:absolute;inset:0;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:safe center;text-align:center;gap:8px;padding:16px}
+#code,#code2{font-size:48px;letter-spacing:8px;font-weight:700}
+#tabs{position:absolute;top:0;left:0;right:0;height:40px;display:flex;gap:4px;align-items:flex-end;padding:0 8px;background:#1c1c1c}
+#tabs button{background:#262626;color:#aaa;border:0;border-radius:8px 8px 0 0;padding:9px 18px;font:14px system-ui,sans-serif;cursor:pointer}
+#tabs button:hover{background:#2f2f2f}
+#tabs button.on{background:#111;color:#fff;box-shadow:inset 0 -2px #2f7bff}
+.pane{position:absolute;inset:40px 0 0 0}
+html:fullscreen #tabs{display:none}
+html:fullscreen .pane{top:0}
+#paneB{display:none;flex-direction:column;align-items:center;justify-content:safe center;text-align:center;gap:8px;padding:16px;overflow:auto}
+#shareBtn{font:15px system-ui,sans-serif;padding:10px 22px;border-radius:8px;border:0;background:#2f7bff;color:#fff;cursor:pointer}
+#shareBtn:disabled{opacity:.5}
+#preview{display:none;width:280px;max-width:80%;background:#000;border-radius:6px}
 #phone{display:none;position:absolute;inset:0;background:#000}
 #main{position:absolute;inset:0 52px 0 0;display:flex;flex-direction:column}
 canvas{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:none;outline:none}
@@ -20,6 +31,8 @@ canvas{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:none;outli
 #pct{font-size:12px}
 .dim{color:#999;max-width:420px}
 </style></head><body>
+<div id="tabs"><button id="tabA" class="on">HP → Komputer</button><button id="tabB">Komputer → HP</button></div>
+<div id="paneA" class="pane">
 <div id="wait">
   <img src="/logo.svg" alt="" width="96" height="96">
   <h2>Menunggu HP...</h2>
@@ -45,6 +58,19 @@ canvas{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:none;outli
     <button id="full" title="Layar penuh" aria-label="Layar penuh"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
     <span class="dim" id="ctl"></span>
   </div>
+</div>
+</div>
+<div id="paneB" class="pane">
+  <img src="/logo.svg" alt="" width="64" height="64">
+  <h2>Bagikan layar komputer ke HP</h2>
+  <div class="dim">Di aplikasi Mirror di HP, buka tab "Komputer → HP", lalu isi salah satu alamat IP ini</div><div id="ips2"></div>
+  <div class="dim">dan kode</div><div id="code2">------</div>
+  <div class="dim">USB (adb): pilih USB di HP, tanpa kode.</div>
+  <label><input type="checkbox" id="wantAudio" checked> Sertakan suara komputer</label>
+  <button id="shareBtn">Bagikan layar</button>
+  <div class="dim" id="shareStatus"></div>
+  <video id="preview" muted autoplay playsinline></video>
+  <div class="dim">Di jendela pilihan, pilih "Seluruh layar" dan centang "Bagikan audio sistem" supaya suara ikut. Jangan membagikan jendela Mirror ini sendiri.</div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -133,7 +159,7 @@ const keys = {Enter: 'enter', Backspace: 'backspace', Delete: 'delete', Tab: 'ta
 let typed = '', timer = 0;
 function flush() { clearTimeout(timer); timer = 0; if (typed) send({type: 'text', text: typed}); typed = ''; }
 document.addEventListener('keydown', e => {
-  if ($('phone').style.display !== 'block' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (tab !== 'a' || $('phone').style.display !== 'block' || e.ctrlKey || e.metaKey || e.altKey) return;
   if (keys[e.key]) { e.preventDefault(); flush(); send({type: 'key', key: keys[e.key]}); }
   else if (/^[ -~]$/.test(e.key)) {             // huruf digabung agar tidak lambat
     e.preventDefault(); typed += e.key;
@@ -202,14 +228,200 @@ async function stream() {
 async function info() {
   try {
     const i = await (await fetch('/info')).json();
-    $('code').textContent = i.code; $('usb').textContent = i.usb || '...';
+    $('code').textContent = i.code; $('code2').textContent = i.code; $('usb').textContent = i.usb || '...';
     const on = i.usb === 'siap';
     $('ctl').textContent = on ? '' : '\u26A0'; $('ctl').title = on ? '' : 'Kontrol butuh USB debugging';
-    $('ips').replaceChildren(...i.ips.map(t => Object.assign(document.createElement('div'), {textContent: t})));
+    for (const id of ['ips', 'ips2']) $(id).replaceChildren(...i.ips.map(t => Object.assign(document.createElement('div'), {textContent: t})));
+    if (sh) {
+      if (i.viewing && !sh.viewing) sh.forceKey = true;
+      sh.viewing = !!i.viewing;
+      shareStatus((i.viewing ? 'Layar komputer sedang tampil di HP.' : 'Menunggu HP menyambung...') + (sh.audioNote || ''));
+    }
     if (!i.connected) show(false);
-  } catch (e) { $('msg').textContent = 'Aplikasi HP Mirror sudah ditutup.'; show(false); }
-  setTimeout(info, 2000);
+  } catch (e) { $('msg').textContent = 'Aplikasi Mirror di komputer sudah ditutup.'; show(false); }
+  setTimeout(info, sh ? 1000 : 2000);
 }
+
+// ---- tab ----
+let tab = 'a';
+function setTab(t) {
+  tab = t;
+  $('paneA').style.display = t === 'a' ? 'block' : 'none';
+  $('paneB').style.display = t === 'b' ? 'flex' : 'none';
+  $('tabA').classList.toggle('on', t === 'a');
+  $('tabB').classList.toggle('on', t === 'b');
+  $('tabA').blur(); $('tabB').blur();
+}
+$('tabA').onclick = () => setTab('a');
+$('tabB').onclick = () => setTab('b');
+
+// ---- komputer -> HP: ambil layar, sandikan H.264, kirim ke aplikasi lewat /push ----
+let sh = null;                                     // sesi berbagi yang sedang berjalan
+const queue = [];
+let pumping = false;
+async function pump() {                            // satu per satu, urutan terjaga
+  if (pumping) return;
+  pumping = true;
+  while (queue.length) {
+    try { await fetch('/push', {method: 'POST', headers: {'X-HPMirror': '1'}, body: queue.shift()}); } catch (e) {}
+  }
+  pumping = false;
+}
+// Mengembalikan false bila antrean terlalu panjang dan paket ini (yang boleh dibuang) dibuang.
+function push(type, payload, droppable) {
+  if (droppable && queue.length > 30) return false;
+  const b = new Uint8Array(1 + payload.length); b[0] = type; b.set(payload, 1);
+  queue.push(b); pump();
+  return true;
+}
+const WORKLET = `class Cap extends AudioWorkletProcessor{
+constructor(){super();this.l=new Float32Array(960);this.r=new Float32Array(960);this.n=0}
+process(inputs){const i=inputs[0];if(!i||!i.length)return true;const a=i[0],b=i[1]||i[0];
+for(let k=0;k<a.length;k++){this.l[this.n]=a[k];this.r[this.n]=b[k];
+if(++this.n===960){this.port.postMessage([this.l,this.r]);this.l=new Float32Array(960);this.r=new Float32Array(960);this.n=0}}
+return true}}registerProcessor('cap',Cap)`;
+window.pushed = {key: 0, delta: 0, audio: 0};
+
+function shareStatus(t) { $('shareStatus').textContent = t; }
+function shareUI() {
+  $('shareBtn').textContent = sh ? 'Berhenti' : 'Bagikan layar';
+  $('shareBtn').disabled = false;
+  $('wantAudio').disabled = !!sh;
+  $('tabB').textContent = sh ? 'Komputer \u2192 HP \u25CF' : 'Komputer \u2192 HP';
+}
+
+async function makeEncoder(w, h) {
+  const bitrate = Math.min(10e6, Math.max(2e6, w * h * 4));
+  for (const hw of ['no-preference', 'prefer-software'])
+    for (const codec of ['avc1.42E02A', 'avc1.42E028', 'avc1.42E01F']) {
+      const cfg = {codec, width: w, height: h, bitrate, framerate: 30, latencyMode: 'realtime',
+                   hardwareAcceleration: hw, avc: {format: 'annexb'}};
+      let ok = false;
+      try { ok = (await VideoEncoder.isConfigSupported(cfg)).supported; } catch (e) {}
+      if (!ok) continue;
+      const enc = new VideoEncoder({
+        output: chunk => {
+          if (!sh || sh.encoder !== enc) return;
+          const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d);
+          const key = chunk.type === 'key';
+          if (push(key ? 2 : 3, d, !key)) window.pushed[key ? 'key' : 'delta']++;
+          else sh.forceKey = true;                 // satu frame terbuang: mulai lagi dari keyframe
+        },
+        error: e => { shareStatus('Gagal menyandikan video: ' + e.message); stopShare(true); }
+      });
+      enc.configure(cfg);
+      return enc;
+    }
+  throw new Error('Browser ini tidak bisa menyandikan video H.264');
+}
+
+async function runVideo(vt) {
+  const reader = new MediaStreamTrackProcessor({track: vt}).readable.getReader();
+  sh.reader = reader;
+  let sw = 0, shh = 0, ow = 0, oh = 0, canvas = null, g = null, lastEnc = 0, lastKey = 0, lastDraw = 0;
+  const encodeNow = () => {
+    const now = performance.now();
+    if (!sh.encoder || sh.encoder.encodeQueueSize > 4) { sh.forceKey = true; return; }
+    const key = sh.forceKey || now - lastKey >= 1000;
+    const vf = new VideoFrame(canvas, {timestamp: Math.round(now * 1000)});
+    sh.encoder.encode(vf, {keyFrame: key}); vf.close();
+    if (key) { lastKey = now; sh.forceKey = false; }
+    lastEnc = now;
+  };
+  sh.idle = setInterval(() => {                    // layar diam: ulangi frame terakhir agar HP baru bisa mulai
+    if (sh && sh.viewing && sh.encoder && canvas && performance.now() - lastEnc > 250) encodeNow();
+  }, 100);
+  for (;;) {
+    const {value: f, done} = await reader.read();
+    if (done || !sh) break;
+    try {
+      if (f.displayWidth !== sw || f.displayHeight !== shh) {
+        sw = f.displayWidth; shh = f.displayHeight;
+        const s = Math.min(1, 1920 / sw, 1080 / shh);
+        ow = Math.max(16, Math.round(sw * s / 2) * 2); oh = Math.max(16, Math.round(shh * s / 2) * 2);
+        canvas = new OffscreenCanvas(ow, oh); g = canvas.getContext('2d');
+        if (sh.encoder) sh.encoder.close();
+        sh.encoder = null;
+        const enc = await makeEncoder(ow, oh);
+        if (!sh) { enc.close(); break; }
+        sh.encoder = enc; sh.forceKey = true;
+        const sz = new Uint8Array(8), dv = new DataView(sz.buffer); dv.setUint32(0, ow); dv.setUint32(4, oh);
+        push(4, sz, false);
+        $('preview').style.aspectRatio = ow + '/' + oh;
+      }
+      const now = performance.now();
+      if (sh.viewing || now - lastDraw > 200) { g.drawImage(f, 0, 0, ow, oh); lastDraw = now; }
+      if (sh.viewing && now - lastEnc >= 30) encodeNow();
+    } catch (e) {
+      shareStatus('Gagal: ' + e.message); f.close(); stopShare(true); return;
+    }
+    f.close();
+  }
+}
+
+async function runAudio(stream) {
+  const at = stream.getAudioTracks()[0];
+  if (!at) return false;
+  const ac = new AudioContext({sampleRate: 48000});
+  sh.ac = ac;
+  await ac.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], {type: 'text/javascript'})));
+  const src = ac.createMediaStreamSource(new MediaStream([at]));
+  const node = new AudioWorkletNode(ac, 'cap', {outputChannelCount: [2]});
+  node.port.onmessage = e => {
+    if (!sh || !sh.viewing) return;
+    const [l, r] = e.data, out = new Uint8Array(l.length * 4), dv = new DataView(out.buffer);
+    const q = x => Math.round(Math.max(-1, Math.min(1, x)) * 32767);
+    for (let i = 0; i < l.length; i++) { dv.setInt16(i * 4, q(l[i]), true); dv.setInt16(i * 4 + 2, q(r[i]), true); }
+    if (push(5, out, true)) window.pushed.audio++;
+  };
+  const silent = ac.createGain(); silent.gain.value = 0;   // tidak diputar ulang di komputer
+  src.connect(node); node.connect(silent); silent.connect(ac.destination);
+  return true;
+}
+
+async function startShare() {
+  if (!window.MediaStreamTrackProcessor || !window.VideoEncoder) {
+    shareStatus('Browser ini belum bisa membagikan layar. Buka dengan Edge atau Chrome terbaru.'); return;
+  }
+  $('shareBtn').disabled = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({video: {frameRate: 30}, audio: $('wantAudio').checked});
+  } catch (e) { shareStatus('Pembagian layar dibatalkan.'); shareUI(); return; }
+  const vt = stream.getVideoTracks()[0];
+  sh = {stream, viewing: false, forceKey: true, encoder: null};
+  $('preview').srcObject = stream; $('preview').style.display = 'block';
+  vt.onended = () => stopShare(true);
+  shareUI();
+  shareStatus('Menunggu HP menyambung...');
+  let audioNote = '';
+  if ($('wantAudio').checked) {
+    try { if (!await runAudio(stream)) audioNote = ' Suara tidak ikut: di jendela pilihan, pilih "Seluruh layar" dan centang "Bagikan audio sistem".'; }
+    catch (e) { audioNote = ' Suara gagal: ' + e.message; }
+  }
+  sh.audioNote = audioNote;
+  runVideo(vt).catch(e => { shareStatus('Gagal: ' + e.message); stopShare(true); });
+}
+
+function stopShare(keepMessage) {
+  if (!sh) return;
+  const s = sh; sh = null;
+  clearInterval(s.idle);
+  try { s.reader && s.reader.cancel(); } catch (e) {}
+  try { s.encoder && s.encoder.close(); } catch (e) {}
+  try { s.ac && s.ac.close(); } catch (e) {}
+  s.stream.getTracks().forEach(t => t.stop());
+  $('preview').srcObject = null; $('preview').style.display = 'none';
+  queue.length = 0;
+  push(0, new Uint8Array(0), false);               // HP kembali ke "menunggu"
+  if (!keepMessage) shareStatus('');
+  shareUI();
+}
+$('shareBtn').onclick = () => { $('shareBtn').blur(); sh ? stopShare() : startShare(); };
+addEventListener('pagehide', () => {
+  if (sh) fetch('/push', {method: 'POST', headers: {'X-HPMirror': '1'}, body: new Uint8Array([0]), keepalive: true}).catch(() => {});
+});
+
 show(false);
 if (!window.VideoDecoder) $('msg').textContent = 'Browser ini tidak mendukung pemutaran. Buka dengan Edge atau Chrome terbaru.';
 else stream();

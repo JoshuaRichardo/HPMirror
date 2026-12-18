@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	_ "embed"
 	"encoding/binary"
@@ -22,6 +21,7 @@ const (
 	typeDelta  = 3
 	typeScreen = 4 // ukuran layar HP: 2 x uint32
 	typeAudio  = 5 // PCM 16-bit stereo 48 kHz
+	typePing   = 6 // dari komputer ke HP penonton, tanpa isi
 	maxPacket  = 8 << 20
 )
 
@@ -31,12 +31,16 @@ var indexHTML []byte
 //go:embed logo.svg
 var logoSVG []byte
 
+// pingEvery: jeda kiriman "ping" ke HP penonton agar HP tahu koneksinya masih hidup.
+var pingEvery = 5 * time.Second
+
 type viewer struct {
 	ch      chan []byte
 	needKey bool
 }
 
-// Hub meneruskan video dari satu HP ke semua jendela penampil.
+// Hub meneruskan video dari satu HP ke semua jendela penampil (HP -> komputer),
+// dan layar komputer dari halaman ke semua HP penonton (komputer -> HP).
 type Hub struct {
 	mu        sync.Mutex
 	authMu    sync.Mutex
@@ -48,10 +52,12 @@ type Hub struct {
 	usbStatus string
 	screen    []byte
 	commands  chan string
+	pcViewers map[*viewer]bool // HP yang sedang menonton layar komputer
+	pcScreen  []byte
 }
 
 func NewHub(code string) *Hub {
-	return &Hub{code: code, viewers: map[*viewer]bool{}, commands: make(chan string, 32)}
+	return &Hub{code: code, viewers: map[*viewer]bool{}, pcViewers: map[*viewer]bool{}, commands: make(chan string, 32)}
 }
 
 func newCode() string {
@@ -149,12 +155,17 @@ func (h *Hub) auth(code string, usb bool) bool {
 	return ok
 }
 
-// HandlePhone melayani satu koneksi HP. usb=true untuk koneksi lewat adb reverse (loopback).
+// HandlePhone melayani satu koneksi dari HP. usb=true untuk koneksi lewat adb reverse (loopback).
+// Awalan "HPM1": HP mengirim layarnya. Awalan "HPV1": HP ingin menonton layar komputer.
 func (h *Hub) HandlePhone(c net.Conn, usb bool) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	hello := make([]byte, 10)
-	if _, err := io.ReadFull(c, hello); err != nil || !bytes.Equal(hello[:4], []byte("HPM1")) {
+	if _, err := io.ReadFull(c, hello); err != nil {
+		return
+	}
+	mode := string(hello[:4])
+	if mode != "HPM1" && mode != "HPV1" {
 		return
 	}
 	if !h.auth(string(hello[4:]), usb) {
@@ -164,6 +175,15 @@ func (h *Hub) HandlePhone(c net.Conn, usb bool) {
 	if _, err := c.Write([]byte{1}); err != nil {
 		return
 	}
+	if mode == "HPV1" {
+		h.serveWatcher(c)
+		return
+	}
+	h.receivePhone(c)
+}
+
+// receivePhone menerima video dan suara dari HP yang membagikan layarnya.
+func (h *Hub) receivePhone(c net.Conn) {
 	h.mu.Lock()
 	if h.phone != nil {
 		h.phone.Close()
@@ -202,6 +222,123 @@ func (h *Hub) HandlePhone(c net.Conn, usb bool) {
 	}
 }
 
+// serveWatcher mengirim layar komputer ke satu HP penonton sampai koneksinya putus.
+func (h *Hub) serveWatcher(c net.Conn) {
+	v := h.subscribePC()
+	defer h.unsubscribePC(v)
+	c.SetDeadline(time.Time{})
+	gone := make(chan struct{})
+	go func() { // HP tidak mengirim apa pun; membaca hanya untuk tahu kapan koneksi putus
+		io.Copy(io.Discard, c)
+		close(gone)
+	}()
+	ping := time.NewTicker(pingEvery)
+	defer ping.Stop()
+	for {
+		var b []byte
+		select {
+		case b = <-v.ch:
+		case <-ping.C:
+			b = packet(typePing, nil)
+		case <-gone:
+			return
+		}
+		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := c.Write(b); err != nil {
+			return
+		}
+	}
+}
+
+func (h *Hub) subscribePC() *viewer {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v := &viewer{ch: make(chan []byte, 240), needKey: true}
+	if h.pcScreen != nil {
+		v.send(h.pcScreen)
+	}
+	h.pcViewers[v] = true
+	return v
+}
+
+func (h *Hub) unsubscribePC(v *viewer) {
+	h.mu.Lock()
+	delete(h.pcViewers, v)
+	h.mu.Unlock()
+}
+
+func (h *Hub) watching() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.pcViewers) > 0
+}
+
+// publishPC meneruskan satu paket dari halaman komputer ke semua HP penonton.
+// Penonton baru dan yang tertinggal menunggu keyframe, suara tidak pernah menahan video.
+func (h *Hub) publishPC(t byte, b []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch t {
+	case typeReset:
+		h.pcScreen = nil
+	case typeScreen:
+		h.pcScreen = b
+	}
+	for v := range h.pcViewers {
+		switch t {
+		case typeReset, typeScreen:
+			v.needKey = true
+			v.send(b)
+		case typeAudio:
+			select {
+			case v.ch <- b:
+			default:
+			}
+		case typeKey:
+			v.needKey = false
+			v.send(b)
+		default:
+			if !v.needKey {
+				v.send(b)
+			}
+		}
+	}
+}
+
+// handlePush menerima satu paket dari halaman komputer: byte pertama jenis, sisanya isi.
+func (h *Hub) handlePush(w http.ResponseWriter, r *http.Request) {
+	if !ownPage(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxPacket+2))
+	if err != nil || len(body) < 1 || len(body) > maxPacket+1 {
+		http.Error(w, "bad", http.StatusBadRequest)
+		return
+	}
+	t, p := body[0], body[1:]
+	ok := false
+	switch t {
+	case typeReset:
+		ok = len(p) == 0
+	case typeScreen:
+		ok = len(p) == 8 && sizeOK(p)
+	case typeKey, typeDelta, typeAudio:
+		ok = len(p) > 0
+	}
+	if !ok {
+		http.Error(w, "bad", http.StatusBadRequest)
+		return
+	}
+	h.publishPC(t, packet(t, p))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func sizeOK(p []byte) bool {
+	w, hh := binary.BigEndian.Uint32(p), binary.BigEndian.Uint32(p[4:])
+	return w >= 16 && w <= 16384 && hh >= 16 && hh <= 16384
+}
+
 func lanIPs() []string {
 	out := []string{}
 	ifs, _ := net.Interfaces()
@@ -228,12 +365,13 @@ func webHandler(h *Hub) http.Handler {
 	})
 	mux.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
-		info := map[string]any{"code": h.code, "connected": h.phone != nil, "usb": h.usbStatus}
+		info := map[string]any{"code": h.code, "connected": h.phone != nil, "usb": h.usbStatus, "viewing": len(h.pcViewers) > 0}
 		h.mu.Unlock()
 		info["ips"] = lanIPs()
 		json.NewEncoder(w).Encode(info)
 	})
 	mux.HandleFunc("/input", h.handleInput)
+	mux.HandleFunc("/push", h.handlePush)
 	mux.HandleFunc("/logo.svg", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
 		w.Write(logoSVG)

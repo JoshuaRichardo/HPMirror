@@ -56,7 +56,7 @@ public class MirrorService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), 0x04000000);
         startForeground(1, new Notification.Builder(this)
                 .setSmallIcon(android.R.drawable.ic_menu_slideshow)
-                .setContentTitle("HP Mirror")
+                .setContentTitle("Mirror")
                 .setContentText("Layar sedang dikirim ke komputer")
                 .setContentIntent(open)
                 .build());

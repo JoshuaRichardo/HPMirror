@@ -11,4 +11,4 @@ aapt package -f -M AndroidManifest.xml -S res -I "$JAR" -F build/unsigned.apk
 zipalign -f 4 build/unsigned.apk build/aligned.apk
 KEY=${KEYSTORE:-$HOME/.hpmirror.jks}
 [ -f "$KEY" ] || keytool -genkeypair -keystore "$KEY" -storepass android -keypass android -alias a -keyalg RSA -keysize 2048 -validity 10000 -dname CN=HPMirror
-apksigner sign --ks "$KEY" --ks-pass pass:android --out ../HPMirror.apk build/aligned.apk
+apksigner sign --ks "$KEY" --ks-pass pass:android --out ../${OUT:-HPMirror.apk} build/aligned.apk

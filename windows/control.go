@@ -69,10 +69,15 @@ func command(body []byte) (string, error) {
 	return "", errBad
 }
 
-func (h *Hub) handleInput(w http.ResponseWriter, r *http.Request) {
-	// Header khusus memaksa preflight CORS, sehingga situs lain tidak bisa mengirim perintah.
+// ownPage: hanya halaman Mirror sendiri yang boleh mengirim perintah atau layar.
+// Header khusus memaksa preflight CORS, sehingga situs lain tidak bisa melakukannya.
+func ownPage(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	if r.Method != http.MethodPost || r.Header.Get("X-HPMirror") != "1" || (origin != "" && origin != "http://"+r.Host) {
+	return r.Method == http.MethodPost && r.Header.Get("X-HPMirror") == "1" && (origin == "" || origin == "http://"+r.Host)
+}
+
+func (h *Hub) handleInput(w http.ResponseWriter, r *http.Request) {
+	if !ownPage(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
